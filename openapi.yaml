@@ -1,0 +1,199 @@
+openapi: 3.0.3
+info:
+  title: Jido Service
+  version: 0.1.0
+  description: |
+    Conversation control plane for coding CLIs (pi / codex / claude).
+
+    Conversation history is authoritative in Jido: the agent, its Session and its
+    Thread are persisted under data/jido_agents/ and reloaded on the next turn.
+    The `runner` field only chooses which CLI executes a turn, so switching backends
+    never loses context.
+
+    This document is the contract between the service and its clients (the iii
+    jido worker at WeiYiAcc/iii-jido-worker, plus any plain HTTP caller). Clients pin
+    endpoint paths and field names as written here; the service may add fields but
+    must not rename or drop these.
+
+    The MCP endpoint (/mcp, streamable HTTP, tools defined in
+    lib/jido_service/mcp/server.ex) is not described here: it speaks JSON-RPC.
+servers:
+  - url: http://127.0.0.1:4801
+    description: default local port
+paths:
+  /api/health:
+    get:
+      summary: liveness probe
+      responses:
+        '200':
+          description: service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, backend, version]
+                properties:
+                  ok: {type: boolean}
+                  backend: {type: string, example: jido}
+                  version: {type: string, example: 0.1.0}
+  /api/memory/remember:
+    post:
+      summary: append one long-term memory line
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [summary]
+              properties:
+                summary: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, stored]
+                properties:
+                  ok: {type: boolean}
+                  stored: {type: boolean}
+        '400':
+          description: summary missing or empty
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500':
+          description: storage failure
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /api/memory/recall:
+    post:
+      summary: read recent memories, optionally substring-filtered
+      description: |
+        With `query`, reads the newest 50 and keeps those containing it (plain
+        substring match, case-sensitive), then applies `limit`. Without `query`,
+        returns the newest `limit`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query: {type: string, description: substring filter; omitted returns newest}
+                limit: {type: integer, minimum: 1, maximum: 50, default: 5}
+      responses:
+        '200':
+          description: matches, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, count, memories]
+                properties:
+                  ok: {type: boolean}
+                  count: {type: integer}
+                  memories: {type: array, items: {type: string}}
+  /api/runner/run:
+    post:
+      summary: run one conversation turn
+      description: |
+        Loads (or creates) the Jido agent for `conversation`, sends one request
+        through the chosen CLI backend, then persists the updated agent.
+
+        `ok` is true only when the turn status is completed; a 200 with a different
+        status is a finished but unsuccessful turn and its `output` still explains why.
+        A 500 means the request could not be built or the agent call errored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [task]
+              properties:
+                task: {type: string, minLength: 1}
+                conversation: {type: string, default: default, description: conversation key, also the persisted agent id}
+                runner: {type: string, default: pi, description: CLI backend, e.g. pi, codex, claude}
+      responses:
+        '200':
+          description: turn finished
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Turn'}
+        '400':
+          description: task missing or empty
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500':
+          description: request build or agent failure
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /api/conversation/{key}:
+    get:
+      summary: audit one persisted conversation
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: projected messages of the stored thread
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, key, count, messages]
+                properties:
+                  ok: {type: boolean}
+                  key: {type: string}
+                  rev: {type: integer, nullable: true}
+                  entries: {type: integer}
+                  count: {type: integer}
+                  messages: {type: array, items: {type: object}}
+        '404':
+          description: no persisted record for that key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+components:
+  schemas:
+    Error:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: {type: boolean, example: false}
+        error: {type: string}
+    EntryCounter:
+      type: object
+      properties:
+        rev:
+          type: integer
+          nullable: true
+          description: Jido session revision; advances by 4 per turn
+        entries:
+          type: integer
+          description: Thread entry count. The thread stores entries as a list, not a map.
+    Turn:
+      type: object
+      required: [ok, status, backend, conversation]
+      properties:
+        ok: {type: boolean}
+        status: {type: string, nullable: true, enum: [completed, failed]}
+        output: {type: string, nullable: true}
+        backend: {type: string}
+        conversation: {type: string}
+        session_id: {type: string, nullable: true}
+        thread_rev: {type: integer, nullable: true}
+        session_entries: {type: integer}
+        session_before: {$ref: '#/components/schemas/EntryCounter'}
+        session_after: {$ref: '#/components/schemas/EntryCounter'}
+        saved:
+          type: string
+          description: Informational. inspect/1 of the persistence result, either :ok or an error term. Clients must not branch on it.
