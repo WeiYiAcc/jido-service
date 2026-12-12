@@ -44,7 +44,15 @@ defmodule JidoService.InferenceClient.CLI do
   end
 
   # 外部 CLI 会往 stdout 混入升级提示等非模型输出，必须滤掉
-  @noise_prefixes ["New version available:", "Update available:", "Run: `npm i -g", "Run: `npm install -g", "To update:"]
+  @noise_prefixes [
+    "New version available:",
+    "Update available:",
+    "Run: `npm i -g",
+    "Run: `npm install -g",
+    "To update:",
+    "Warning: Model metadata for",
+    "Refusing to create helper binaries"
+  ]
 
   defp clean_text(text) do
     text

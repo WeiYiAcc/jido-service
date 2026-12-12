@@ -90,3 +90,26 @@ Switching `pi` for `codex` or `claude` means changing the `runner` field of
 `/api/runner/run`, which becomes a different `Jido.AI.InferenceClient` model. The
 conversation does not move: the Jido Thread is the record of truth and the backend only
 executes a turn.
+
+### Each backend needs its ACP bridge on `PATH`
+
+`Jido.Harness` reaches a CLI through an ACP bridge and spawns that bridge as a bare
+executable found with `System.find_executable/1` — not through `npx`. When the bridge is
+missing, the run fails after about five seconds with `status: :failed`, reason
+`"codex: ACP process failed"` and an empty `stderr`, which names nothing useful. Install the
+bridge globally so it lands on the service's `PATH`:
+
+```sh
+npm i -g @agentclientprotocol/codex-acp@2.10.0   # provides `codex-acp`
+npm i -g @agentclientprotocol/pi-acp             # provides `pi-acp`
+```
+
+`codex` resolves its provider from `~/.codex/config.toml` unless `CODEX_HOME` points
+somewhere else; the run machine sets `CODEX_HOME=~/.codex-magpie` so codex does not inherit
+the developer's own provider (and its session hooks). `codex` also prints
+`Warning: Model metadata for `group/adaptive` not found` on stderr-ish output; that banner
+is filtered by `clean_text/1`.
+
+`claude` has no bridge on the run machine yet, so `runner: "claude"` is not usable there
+(the CLI itself answers, but its configured model `group/swe-2` is rejected as
+`unrecognized_model`).
