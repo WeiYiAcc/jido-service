@@ -54,9 +54,19 @@ defmodule JidoService.Memory.Record do
         limit = Ash.Query.get_argument(query, :limit) || 20
 
         query
-        |> Ash.Query.filter_input(%{value: %{contains: where}})
         |> Ash.Query.sort(updated_at: :desc)
-        |> Ash.Query.limit(limit)
+        |> Ash.Query.limit(500)
+        |> Ash.Query.after_action(fn _query, rows ->
+          kept =
+            rows
+            |> Enum.filter(fn row ->
+              value = row.value || %{}
+              Enum.all?(where, fn {field, expected} -> Map.get(value, field) == expected end)
+            end)
+            |> Enum.take(limit)
+
+          {:ok, kept}
+        end)
       end
     end
 
