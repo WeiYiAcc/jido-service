@@ -109,12 +109,20 @@ defmodule JidoService.HarnessSession do
 
     case :ets.lookup(@table, key) do
       [{^key, %{session_id: sid, provider: ^provider}}] ->
-        case Session.info(sid) do
+        info = Session.info(sid)
+        state = case info do
+          {:ok, %{state: s}} -> s
+          other -> {:info, other}
+        end
+        IO.puts("[HarnessSession] #{key}: cached #{sid} state=#{inspect(state)}")
+
+        case info do
           {:ok, %{state: state}} when state in @live_states -> {:ok, sid}
           _ -> start_session(key, provider, opts)
         end
 
-      _ ->
+      other ->
+        IO.puts("[HarnessSession] #{key}: no cached session (#{inspect(other)})")
         start_session(key, provider, opts)
     end
   end
