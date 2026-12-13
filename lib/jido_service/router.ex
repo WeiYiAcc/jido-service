@@ -181,7 +181,7 @@ defmodule JidoService.Router do
     end)
   end
 
-  defp refs(conversation, turn \ nil) do
+  defp refs(conversation, turn \\ nil) do
     base = %{"conversation" => conversation, "channel" => "harness_session"}
 
     case turn do
