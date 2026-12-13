@@ -48,7 +48,18 @@ defmodule JidoService.Memory.Record do
       argument :where, :map, default: %{}
       argument :limit, :integer, default: 20
       filter expr(collection == ^arg(:collection))
-      prepare build(sort: [updated_at: :desc], limit: 100)
+
+      prepare fn query, _context ->
+        where = Ash.Query.get_argument(query, :where) || %{}
+        limit = Ash.Query.get_argument(query, :limit) || 20
+
+        Enum.reduce(where, query, fn {field, value}, acc ->
+          path = "$." <> to_string(field)
+          Ash.Query.filter(acc, fragment("json_extract(value, ?) = ?", ^path, ^value))
+        end)
+        |> Ash.Query.sort(updated_at: :desc)
+        |> Ash.Query.limit(limit)
+      end
     end
 
     destroy :delete do
