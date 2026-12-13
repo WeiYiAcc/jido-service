@@ -22,7 +22,10 @@ defmodule JidoService.HarnessSession do
 
   Division of labour:
 
-    * the harness session runs the turn and holds provider-side context
+    * the harness session runs the turn and holds provider-side context while
+      the turn loop is warm; after a restart the context is rebuilt by seeding
+      the Thread transcript, because resuming through `provider_session_id`
+      replays the earlier assistant messages into the next answer
     * the Jido Thread is the durable record (`Projection.append` for messages,
       `Projection.observe` for tool/usage observations)
     * this module maps a conversation key to (provider, resume token, session)
@@ -44,8 +47,13 @@ defmodule JidoService.HarnessSession do
   @doc "Provider recorded for this conversation, or nil."
   def stored_provider(key), do: read_sidecar(key)["provider"]
 
-  @doc "Provider resume token recorded for this conversation, or nil."
-  def stored_token(key), do: read_sidecar(key)["provider_session_id"]
+  @doc """
+  Provider session id of the last turn, for auditing only.
+
+  It is NOT a resume token: a session resumed with it replays the earlier
+  assistant text into the next answer.
+  """
+  def stored_token(key), do: read_sidecar(key)["last_provider_session_id"]
 
   @doc """
   Runs one turn and returns its `TurnResult`.
@@ -94,9 +102,13 @@ defmodule JidoService.HarnessSession do
          :ok <- seed(sid, origin, opts, timeout),
          {:ok, turn_id} <- Session.send_message(sid, task),
          {:ok, turn} <- Session.await(sid, turn_id, timeout) do
+      # Audit only. Never feed provider_session_id back into Session.start as a
+      # resume token: pi replays every earlier assistant message into the next
+      # turn, so output accumulates (measured: "ok42714271ok4271"). Cold starts
+      # seed the transcript instead.
       write_sidecar(key, %{
         "provider" => to_string(provider),
-        "provider_session_id" => turn.provider_session_id,
+        "last_provider_session_id" => turn.provider_session_id,
         "harness_session_id" => sid,
         "updated_at" => DateTime.utc_now() |> DateTime.to_iso8601()
       })

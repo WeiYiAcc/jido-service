@@ -257,13 +257,6 @@ defmodule JidoService.Router do
   defp entry_rev(%{state: %{session: %{rev: rev}}}), do: rev
   defp entry_rev(_), do: nil
 
-  defp reply_of(directives) do
-    Enum.find_value(directives, fn
-      %Directive.Reply{signal: signal} -> signal
-      _ -> nil
-    end)
-  end
-
   defp load_agent(key) do
     Jido.Persistence.load_agent_with_revision(store(), JidoService.CodingAgent, key, namespace: @namespace)
   rescue
