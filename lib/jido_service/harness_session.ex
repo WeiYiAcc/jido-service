@@ -61,7 +61,8 @@ defmodule JidoService.HarnessSession do
       {:ok, turn} ->
         {:ok, turn}
 
-      {:error, _reason} = error ->
+      {:error, reason} = error ->
+        IO.puts("[HarnessSession] #{key}: #{inspect(reason)}; retrying with a fresh session")
         drop(key)
 
         case do_turn(key, provider, task, opts) do
