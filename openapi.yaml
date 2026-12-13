@@ -101,8 +101,13 @@ paths:
     post:
       summary: run one conversation turn
       description: |
-        Loads (or creates) the Jido agent for `conversation`, sends one request
-        through the chosen CLI backend, then persists the updated agent.
+        Loads (or creates) the Jido agent for `conversation`, runs one turn on
+        the conversation's `Jido.Harness.Session`, appends the user and assistant
+        messages plus the turn's tool/usage observations to the Jido Thread, and
+        persists the updated agent.
+
+        One turn at a time per conversation: an overlapping request answers 409
+        instead of queueing.
 
         `ok` is true only when the turn status is completed; a 200 with a different
         status is a finished but unsuccessful turn and its `output` still explains why.
@@ -126,6 +131,11 @@ paths:
               schema: {$ref: '#/components/schemas/Turn'}
         '400':
           description: task missing or empty
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: another turn is already running on this conversation
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -176,7 +186,7 @@ components:
         rev:
           type: integer
           nullable: true
-          description: Jido session revision; advances by 4 per turn
+          description: Jido session revision; advances by the entries the turn appended (user, assistant, and one observation per tool call or usage event)
         entries:
           type: integer
           description: Thread entry count. The thread stores entries as a list, not a map.
@@ -192,6 +202,14 @@ components:
         session_id: {type: string, nullable: true}
         thread_rev: {type: integer, nullable: true}
         session_entries: {type: integer}
+        turn_id: {type: string, nullable: true, description: harness turn id}
+        provider_session_id:
+          type: string
+          nullable: true
+          description: audit only. Never resume a session with it - the provider replays earlier assistant text into the next answer.
+        usage: {type: object, nullable: true, description: provider usage map, e.g. {size, used}}
+        tool_calls: {type: integer, description: number of tool_call events in this turn}
+        events: {type: integer, description: normalized harness events in this turn}
         session_before: {$ref: '#/components/schemas/EntryCounter'}
         session_after: {$ref: '#/components/schemas/EntryCounter'}
         saved:

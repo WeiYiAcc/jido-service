@@ -24,9 +24,9 @@ Consumers:
 
 | Path | Role |
 | --- | --- |
-| `lib/jido_service/coding_agent.ex` | `use Jido.AI.Agent` (ReAct). Session and Thread are Jido's, not ours. |
-| `lib/jido_service/inference_client_cli.ex` | `Jido.AI.InferenceClient` implementation: runs an external CLI (`pi` / `codex` / `claude`) and returns a `ReqLLM.Response`. |
-| `lib/jido_service/router.ex` | Plug routes. One turn = load agent → `request_signal!` → `cmd` → save agent. |
+| `lib/jido_service/coding_agent.ex` | `use Jido.AI.Agent`: the conversation container. Session and Thread are Jido's, not ours; its ReAct loop is not used to run turns. |
+| `lib/jido_service/harness_session.ex` | Execution channel: one `Jido.Harness.Session` per conversation (`start` / `send_message` / `await`), cached while live and seeded from the Thread after a restart. |
+| `lib/jido_service/router.ex` | Plug routes. One turn = lock the conversation → append the user message → run the harness turn → append the assistant message and the tool/usage observations → save the agent. |
 | `lib/jido_service/memory/` | Ash resources on SQLite for long-term memory. |
 | `lib/jido_service/mcp/server.ex` | ArborMCP server exposing memory as four tools. |
 | `lib/jido_service/tool_sources/` | Optional tool sources (memory, MCP, runner). The agent does not mount them: the backend CLI does its own file and command work. |
@@ -78,9 +78,8 @@ ELIXIR_ERL_OPTIONS=+fnu LIBRARY_PATH=/usr/lib64:/lib64 CPATH=/usr/include \
 2. **`thread.entries` is a list.** `Jido.Thread` declares `entries: Joi.list(...)`, so count
    it with `length/1`, not `map_size/1`.
 
-3. **Banners belong to the bridge, not to this adapter.** `Jido.AI.InferenceClient` has 24
-   callbacks and none of them is a postprocess/clean/sanitize hook, so this repo no longer
-   grows one. An earlier revision filtered a seven-entry prefix blocklist
+3. **Banners belong to the bridge, and nothing downstream should scrub them.** An earlier
+   revision filtered a seven-entry prefix blocklist
    (`New version available:`, `Warning: Model metadata for`, ...) out of every reply; it was
    removed as the wrong layer and an incomplete one. pi-acp builds the startup prelude in
    `newSession`, publishes it in the structured slot
@@ -98,13 +97,45 @@ ELIXIR_ERL_OPTIONS=+fnu LIBRARY_PATH=/usr/lib64:/lib64 CPATH=/usr/include \
    Upgrading pi until `installed >= latest` also nulls the notice (`compareSemver` guard in
    `buildUpdateNotice/1`), but the check still spawns `npm view` on every `session/new`.
 
+4. **A live session must be owned by the application, not by a request.** `HarnessSession`
+   caches conversation → session in a named ETS table. A table created lazily inside a
+   Bandit request process dies with that request, so every turn found no cached session,
+   started a new one, and resumed it — which is trap 5. The table is created in
+   `Application.start/2` for that reason; do not move it back into the request path.
 
-## A CLI is a model, not a runner
+5. **Never resume a harness session with `provider_session_id`.** It looks like the cheap way
+   to survive a restart, and it restores context — but pi replays every earlier assistant
+   message into the next turn's output. Measured on a three-turn conversation: `ok`, then
+   `ok4271`, then `ok42714271`; after a restart `ok42714271ok4271`. A cold start therefore
+   starts a fresh session and plays the Thread transcript as one throwaway seeding turn
+   (`HarnessSession.seed/4`). The sidecar keeps `last_provider_session_id` for auditing only.
 
-Switching `pi` for `codex` or `claude` means changing the `runner` field of
-`/api/runner/run`, which becomes a different `Jido.AI.InferenceClient` model. The
-conversation does not move: the Jido Thread is the record of truth and the backend only
-executes a turn.
+
+## A backend is a session, not a model
+
+`pi`, `codex` and `claude` are agent runtimes with their own tool loop, so they are driven
+through `Jido.Harness.Session` (`start` / `send_message` / `await`), not through
+`Jido.AI.InferenceClient`. That behaviour is a single model-call surface (24 callbacks
+including image, video, OCR and transcribe): funneling an agent through it forced the whole
+Thread to be flattened into one prompt on every turn and dropped tool calls, usage and
+thinking on the way back. The earlier adapter (`inference_client_cli.ex`) is gone.
+
+What each layer owns now:
+
+- **Harness session** — runs the turn and holds provider-side context while it is warm
+  (`~/.cache/jido_harness/session/<id>` journals the events).
+- **Jido Thread** — the durable record. `Projection.append/4` stores the user and assistant
+  messages; `Projection.observe/5` stores `tool_call`, `tool_result`, `usage`, `file_change`
+  and `plan_updated` as observations, which stay in the Thread but outside prompts.
+- **`HarnessSession`** — maps a conversation key to its live session and seeds a fresh one
+  from the Thread when the service restarted or the backend changed.
+
+Switching `runner` therefore keeps the conversation: the next session is seeded with the
+Thread transcript. The response carries `turn_id`, `provider_session_id`, `usage`,
+`tool_calls` and `events` alongside the old fields (see `openapi.yaml`).
+
+One turn at a time per conversation: overlapping requests get `409` rather than queueing,
+because two turns would race on the same revision and the same session.
 
 ### Each backend needs its ACP bridge on `PATH`
 

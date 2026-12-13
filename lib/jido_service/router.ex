@@ -84,37 +84,12 @@ defmodule JidoService.Router do
         conversation = conn.body_params["conversation"] || "default"
         runner = conn.body_params["runner"] || "pi"
 
-        {agent, persisted_rev} =
-          case load_agent(conversation) do
-            {:ok, agent, rev} -> {agent, rev}
-            _ -> {JidoService.CodingAgent.instantiate!(id: conversation), 0}
-          end
+        case locked(conversation, fn -> run_one_turn(conversation, runner, task) end) do
+          {:ok, body} ->
+            json(conn, 200, body)
 
-        session = agent.state.session || Jido.Session.new()
-
-        case run_turn(conversation, runner, task, session) do
-          {:ok, turn, session_after} ->
-            updated = put_session(agent, session_after)
-            saved = save_agent(updated, persisted_rev)
-
-            json(conn, 200, %{
-              ok: turn.status == :completed,
-              status: turn.status,
-              output: turn.text,
-              backend: runner,
-              conversation: conversation,
-              session_id: turn.session_id,
-              provider_session_id: turn.provider_session_id,
-              turn_id: turn.turn_id,
-              usage: turn.usage,
-              tool_calls: count_events(turn.events, :tool_call),
-              events: length(turn.events),
-              thread_rev: entry_rev(updated),
-              session_entries: entry_count(updated),
-              session_before: %{rev: entry_rev(agent), entries: entry_count(agent)},
-              session_after: %{rev: entry_rev(updated), entries: entry_count(updated)},
-              saved: inspect(saved)
-            })
+          :busy ->
+            json(conn, 409, %{ok: false, error: "conversation busy: another turn is running"})
 
           {:error, reason} ->
             json(conn, 500, %{ok: false, error: inspect(reason)})
@@ -125,6 +100,56 @@ defmodule JidoService.Router do
     end
   rescue
     e -> json(conn, 500, %{ok: false, error: Exception.message(e)})
+  end
+
+  # One turn at a time per conversation. Two overlapping turns would read the
+  # same revision (the second save loses) and both write to one harness session
+  # (which answers :busy and would force a rebuild). Zero retries answers 409
+  # instead of queueing: the caller learns immediately that the key is busy.
+  defp locked(conversation, fun) do
+    case :global.trans({{__MODULE__, conversation}, self()}, fun, [node()], 0) do
+      :aborted -> :busy
+      result -> result
+    end
+  end
+
+  defp run_one_turn(conversation, runner, task) do
+    {agent, persisted_rev} =
+      case load_agent(conversation) do
+        {:ok, agent, rev} -> {agent, rev}
+        _ -> {JidoService.CodingAgent.instantiate!(id: conversation), 0}
+      end
+
+    session = agent.state.session || Jido.Session.new()
+
+    case run_turn(conversation, runner, task, session) do
+      {:ok, turn, session_after} ->
+        updated = put_session(agent, session_after)
+        saved = save_agent(updated, persisted_rev)
+
+        {:ok,
+         %{
+           ok: turn.status == :completed,
+           status: turn.status,
+           output: turn.text,
+           backend: runner,
+           conversation: conversation,
+           session_id: turn.session_id,
+           provider_session_id: turn.provider_session_id,
+           turn_id: turn.turn_id,
+           usage: turn.usage,
+           tool_calls: count_events(turn.events, :tool_call),
+           events: length(turn.events),
+           thread_rev: entry_rev(updated),
+           session_entries: entry_count(updated),
+           session_before: %{rev: entry_rev(agent), entries: entry_count(agent)},
+           session_after: %{rev: entry_rev(updated), entries: entry_count(updated)},
+           saved: inspect(saved)
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   # One turn = harness session runs it, Jido Thread records it.
