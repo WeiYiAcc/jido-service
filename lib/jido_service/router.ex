@@ -145,7 +145,7 @@ defmodule JidoService.Router do
       timeout: Application.get_env(:jido_service, :runner_timeout_ms, 300_000)
     ]
 
-    opts = if switching?, do: Keyword.put(opts, :system_prompt, transcript(session)), else: opts
+    opts = Keyword.put(opts, :seed, seed_prompt(session, switching?))
 
     with {:ok, session} <-
            Jido.AI.Thread.Projection.append(session, ReqLLM.Context.user(task), refs(conversation)),
@@ -197,6 +197,23 @@ defmodule JidoService.Router do
           "usage" => turn.usage,
           "tool_calls" => count_events(turn.events, :tool_call)
         })
+    end
+  end
+
+  # Seeding text for a session that has no provider-side context yet: after a
+  # restart, or when the backend changed. Empty when there is no history.
+  defp seed_prompt(session, switching?) do
+    case transcript(session) do
+      "" ->
+        ""
+
+      text ->
+        why = if switching?, do: "the backend changed", else: "the service restarted"
+        """
+        The conversation so far (reconstructed because #{why}). Read it as         history, then reply with exactly: ok. Do not run any tool or edit files.
+
+        #{text}
+        """
     end
   end
 

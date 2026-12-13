@@ -90,7 +90,8 @@ defmodule JidoService.HarnessSession do
   defp do_turn(key, provider, task, opts) do
     timeout = Keyword.get(opts, :timeout, 300_000)
 
-    with {:ok, sid} <- ensure_session(key, provider, opts),
+    with {:ok, sid, origin} <- ensure_session(key, provider, opts),
+         :ok <- seed(sid, origin, opts, timeout),
          {:ok, turn_id} <- Session.send_message(sid, task),
          {:ok, turn} <- Session.await(sid, turn_id, timeout) do
       write_sidecar(key, %{
@@ -101,6 +102,25 @@ defmodule JidoService.HarnessSession do
       })
 
       {:ok, turn}
+    end
+  end
+
+  # A fresh session has no context. Rather than resume with provider_session_id
+  # (pi replays the earlier assistant text into the next answer, so output
+  # accumulated: "ok" -> "ok4271" -> "ok42714271ok4271"), the caller hands us
+  # the Thread transcript and we play it as one throwaway turn.
+  defp seed(_sid, :reused, _opts, _timeout), do: :ok
+
+  defp seed(sid, :fresh, opts, timeout) do
+    case Keyword.get(opts, :seed) do
+      text when is_binary(text) and text != "" ->
+        with {:ok, turn_id} <- Session.send_message(sid, text),
+             {:ok, _turn} <- Session.await(sid, turn_id, timeout) do
+          :ok
+        end
+
+      _ ->
+        :ok
     end
   end
 
@@ -117,7 +137,7 @@ defmodule JidoService.HarnessSession do
         IO.puts("[HarnessSession] #{key}: cached #{sid} state=#{inspect(state)}")
 
         case info do
-          {:ok, %{state: state}} when state in @live_states -> {:ok, sid}
+          {:ok, %{state: state}} when state in @live_states -> {:ok, sid, :reused}
           _ -> start_session(key, provider, opts)
         end
 
@@ -131,8 +151,7 @@ defmodule JidoService.HarnessSession do
     timeout = Keyword.get(opts, :timeout, 300_000)
     stored = read_sidecar(key)
 
-    resume_token =
-      if stored["provider"] == to_string(provider), do: stored["provider_session_id"], else: nil
+    _ = stored
 
     request =
       %{
@@ -141,13 +160,12 @@ defmodule JidoService.HarnessSession do
         turn_idle_timeout_ms: timeout
       }
       |> put_unless_nil(:model, Keyword.get(opts, :model))
-      |> put_unless_nil(:provider_session_id, resume_token)
       |> put_unless_nil(:system_prompt, Keyword.get(opts, :system_prompt))
 
     case Session.start(provider, request) do
       {:ok, sid} ->
         :ets.insert(@table, {key, %{session_id: sid, provider: provider}})
-        {:ok, sid}
+        {:ok, sid, :fresh}
 
       {:error, reason} ->
         {:error, reason}
