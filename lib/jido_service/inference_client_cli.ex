@@ -5,6 +5,13 @@ defmodule JidoService.InferenceClient.CLI do
 
   这样 Jido 的 Session / Thread / Projection / Budget 全部照常工作，
   换后端 = 换 `model` 字符串（"pi" / "codex" / "claude"），对话不丢。
+
+  本适配器不改写后端输出。`Jido.AI.InferenceClient` 的 24 个回调里没有任何
+  postprocess / sanitize 钩子，在这里自造一个只会把桥接层的问题挪到错的一层，
+  而且修不好：pi-acp 把整段 startup prelude（多行 markdown，不止一行提示）
+  同时放进 `session/new` 响应的 `_meta.piAcp.startupInfo` 和一条
+  `agent_message_chunk`，逐行前缀黑名单只能删掉其中一行。
+  根因与处置见 README 的 "Banners belong to the bridge"。
   """
 
   @behaviour Jido.AI.InferenceClient
@@ -25,10 +32,14 @@ defmodule JidoService.InferenceClient.CLI do
       )
 
     case result do
-      {:ok, %{status: :completed, text: text}} -> {:ok, response(model, context, clean_text(text))}
+      {:ok, %{status: :completed, text: text}} ->
+        {:ok, response(model, context, text)}
+
       {:ok, %{status: status, text: text}} ->
-        {:ok, response(model, context, "(status #{inspect(status)}) #{clean_text(text)}")}
-      {:error, reason} -> {:error, reason}
+        {:ok, response(model, context, "(status #{inspect(status)}) #{text}")}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -41,28 +52,6 @@ defmodule JidoService.InferenceClient.CLI do
 
     @impl true
     def unquote(name)(unquote_splicing(args)), do: {:error, :not_supported}
-  end
-
-  # 外部 CLI 会往 stdout 混入升级提示等非模型输出，必须滤掉
-  @noise_prefixes [
-    "New version available:",
-    "Update available:",
-    "Run: `npm i -g",
-    "Run: `npm install -g",
-    "To update:",
-    "Warning: Model metadata for",
-    "Refusing to create helper binaries"
-  ]
-
-  defp clean_text(text) do
-    text
-    |> String.split("\n")
-    |> Enum.reject(fn line ->
-      trimmed = String.trim_leading(line)
-      Enum.any?(@noise_prefixes, &String.starts_with?(trimmed, &1))
-    end)
-    |> Enum.join("\n")
-    |> String.trim()
   end
 
   defp backend(model) do

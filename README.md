@@ -78,11 +78,26 @@ ELIXIR_ERL_OPTIONS=+fnu LIBRARY_PATH=/usr/lib64:/lib64 CPATH=/usr/include \
 2. **`thread.entries` is a list.** `Jido.Thread` declares `entries: Joi.list(...)`, so count
    it with `length/1`, not `map_size/1`.
 
-3. **CLI noise is the adapter's problem, not Jido's.** `Jido.AI.InferenceClient` has 24
-   callbacks and none of them is a postprocess/clean/sanitize hook, so filtering banners
-   such as `New version available:` is done by `clean_text/1` in
-   `inference_client_cli.ex`. That helper is private code in this repo — it is not an
-   official Jido extension point.
+3. **Banners belong to the bridge, not to this adapter.** `Jido.AI.InferenceClient` has 24
+   callbacks and none of them is a postprocess/clean/sanitize hook, so this repo no longer
+   grows one. An earlier revision filtered a seven-entry prefix blocklist
+   (`New version available:`, `Warning: Model metadata for`, ...) out of every reply; it was
+   removed as the wrong layer and an incomplete one. pi-acp builds the startup prelude in
+   `newSession`, publishes it in the structured slot
+   `session/new -> _meta.piAcp.startupInfo`, and *also* unconditionally emits the same string
+   as an `agent_message_chunk` (`session.announce()`), which `Jido.Harness` maps to
+   `output_text_delta` and hence into `output`. A line blocklist can only drop the lines it
+   names: with `quietStartup: false` the prelude is multi-line markdown (`pi vX`, `---`,
+   `## Context`, `## Skills`, the update notice) and most of it passes straight through. Two
+   knobs remove it at the source; both are scoped to the service and need no code:
+   - `quietStartup: true` in `~/.pi/agent/settings.json` or `<workspace>/.pi/settings.json`
+     (`getMergedSettings/1` deep-merges the two) reduces the prelude to the update notice.
+   - `PI_SKIP_VERSION_CHECK=1` in the service environment (`isUpdateCheckEnabled/0`, present
+     from pi-acp 0.0.36) skips the per-session `npm view` entirely, so no notice is built and
+     nothing is announced at all.
+   Upgrading pi until `installed >= latest` also nulls the notice (`compareSemver` guard in
+   `buildUpdateNotice/1`), but the check still spawns `npm view` on every `session/new`.
+
 
 ## A CLI is a model, not a runner
 
@@ -101,14 +116,16 @@ bridge globally so it lands on the service's `PATH`:
 
 ```sh
 npm i -g @agentclientprotocol/codex-acp@2.10.0   # provides `codex-acp`
-npm i -g @agentclientprotocol/pi-acp             # provides `pi-acp`
+npm i -g pi-acp@0.0.36                           # provides `pi-acp`; >=0.0.36 honours PI_SKIP_VERSION_CHECK
 ```
 
 `codex` resolves its provider from `~/.codex/config.toml` unless `CODEX_HOME` points
 somewhere else; the run machine sets `CODEX_HOME=~/.codex-magpie` so codex does not inherit
-the developer's own provider (and its session hooks). `codex` also prints
-`Warning: Model metadata for `group/adaptive` not found` on stderr-ish output; that banner
-is filtered by `clean_text/1`.
+the developer's own provider (and its session hooks). codex-acp also emits
+`Warning: Model metadata for group/adaptive not found. Defaulting to fallback` as its own
+`agent_message_chunk`, so it lands in `output`. That line is a real signal -- codex is running
+a fallback metadata profile -- and the fix is to declare that model metadata on the codex
+side, not to filter the text.
 
 `claude` has no bridge on the run machine yet, so `runner: "claude"` is not usable there
 (the CLI itself answers, but its configured model `group/swe-2` is rejected as
