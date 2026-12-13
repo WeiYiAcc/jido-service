@@ -53,10 +53,8 @@ defmodule JidoService.Memory.Record do
         where = Ash.Query.get_argument(query, :where) || %{}
         limit = Ash.Query.get_argument(query, :limit) || 20
 
-        Enum.reduce(where, query, fn {field, value}, acc ->
-          path = "$." <> to_string(field)
-          Ash.Query.filter(acc, fragment("json_extract(value, ?) = ?", ^path, ^value))
-        end)
+        query
+        |> Ash.Query.filter_input(%{value: %{contains: where}})
         |> Ash.Query.sort(updated_at: :desc)
         |> Ash.Query.limit(limit)
       end
