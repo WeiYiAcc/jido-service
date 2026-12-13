@@ -12,7 +12,6 @@ defmodule JidoService.Router do
 
   use Plug.Router
 
-  alias Jido.Agent.Directive
 
   @namespace "coding"
 
