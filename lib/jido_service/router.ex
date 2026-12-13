@@ -137,9 +137,11 @@ defmodule JidoService.Router do
     stored = JidoService.HarnessSession.stored_provider(conversation)
     switching? = is_binary(stored) and stored != to_string(provider)
 
+    # No :model here. The provider atom already picks pi/codex; :model is a
+    # provider-side model id, and passing the runner name ("pi") made pi-acp
+    # reject the configuration and exit at startup.
     opts = [
       cwd: Application.get_env(:jido_service, :workspace, "/home/weiyiacc/assembly-workspace"),
-      model: runner,
       timeout: Application.get_env(:jido_service, :runner_timeout_ms, 300_000)
     ]
 
