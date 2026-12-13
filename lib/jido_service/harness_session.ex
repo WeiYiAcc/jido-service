@@ -169,7 +169,12 @@ defmodule JidoService.HarnessSession do
     File.write(path, Jason.encode!(map, pretty: true))
   end
 
-  defp ensure_table do
+  @doc "Creates the live-session table; owned by the caller, so call it from Application.start/2."
+  def init_table, do: do_ensure_table()
+
+  defp ensure_table, do: do_ensure_table()
+
+  defp do_ensure_table do
     case :ets.whereis(@table) do
       :undefined -> :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
       _ -> @table

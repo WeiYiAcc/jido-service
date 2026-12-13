@@ -5,6 +5,11 @@ defmodule JidoService.Application do
 
   @impl true
   def start(_type, _args) do
+    # The ETS table of live harness sessions must outlive a request: a table
+    # created inside a Bandit request process dies with it, which made every
+    # turn build a new session and replay the conversation.
+    JidoService.HarnessSession.init_table()
+
     children = [
       JidoService.Memory.Repo,
       JidoService.Jido,
