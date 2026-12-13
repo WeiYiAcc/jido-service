@@ -1,7 +1,10 @@
 defmodule JidoService.CodingAgent do
   @moduledoc """
-  标准 Jido AI Agent：对话、Session、Thread 全部由 Jido 管；
-  “模型”由 `JidoService.InferenceClient.CLI` 提供（pi / codex / claude 可换）。
+  对话容器：Session / Thread 归 Jido 管，是对话的权威记录。
+
+  执行不走本模块的 ReAct 循环，而走 `JidoService.HarnessSession`
+  （`Jido.Harness.Session` 的 start/send_message/await），因为 pi/codex 是带工具
+  循环的 agent 运行时，不是一次模型调用。详见该模块的 moduledoc。
   """
 
   use Jido.AI.Agent, name: "coding_agent"

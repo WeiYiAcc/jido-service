@@ -91,32 +91,29 @@ defmodule JidoService.Router do
             _ -> {JidoService.CodingAgent.instantiate!(id: conversation), 0}
           end
 
-        request = JidoService.CodingAgent.request_signal!(%{input: task, model: runner})
-        context = %{jido_ai_inference_client: JidoService.InferenceClient.CLI}
+        session = agent.state.session || Jido.Session.new()
 
-        case JidoService.CodingAgent.cmd(agent, request, context: context) do
-          {:ok, updated, directives} ->
+        case run_turn(conversation, runner, task, session) do
+          {:ok, turn, session_after} ->
+            updated = put_session(agent, session_after)
             saved = save_agent(updated, persisted_rev)
-            reply = reply_of(directives)
-            data = if reply, do: reply.data, else: %{}
 
             json(conn, 200, %{
-              ok: data[:status] == :completed,
-              status: data[:status],
-              output: data[:output],
+              ok: turn.status == :completed,
+              status: turn.status,
+              output: turn.text,
               backend: runner,
               conversation: conversation,
-              session_id: data[:session_id] || (agent.state.session && agent.state.session.id),
-              thread_rev: data[:thread_rev],
-              session_entries: length(data[:session_entries] || []),
-              session_before: %{
-                rev: entry_rev(agent),
-                entries: entry_count(agent)
-              },
-              session_after: %{
-                rev: entry_rev(updated),
-                entries: entry_count(updated)
-              },
+              session_id: turn.session_id,
+              provider_session_id: turn.provider_session_id,
+              turn_id: turn.turn_id,
+              usage: turn.usage,
+              tool_calls: count_events(turn.events, :tool_call),
+              events: length(turn.events),
+              thread_rev: entry_rev(updated),
+              session_entries: entry_count(updated),
+              session_before: %{rev: entry_rev(agent), entries: entry_count(agent)},
+              session_after: %{rev: entry_rev(updated), entries: entry_count(updated)},
               saved: inspect(saved)
             })
 
@@ -130,6 +127,106 @@ defmodule JidoService.Router do
   rescue
     e -> json(conn, 500, %{ok: false, error: Exception.message(e)})
   end
+
+  # One turn = harness session runs it, Jido Thread records it.
+  # History is NOT flattened into the prompt while the provider stays the same:
+  # the session keeps its own context, and `provider_session_id` resumes it
+  # after a restart. Only a backend switch seeds the transcript.
+  defp run_turn(conversation, runner, task, session) do
+    provider = JidoService.HarnessSession.provider(runner)
+    stored = JidoService.HarnessSession.stored_provider(conversation)
+    switching? = is_binary(stored) and stored != to_string(provider)
+
+    opts = [
+      cwd: Application.get_env(:jido_service, :workspace, "/home/weiyiacc/assembly-workspace"),
+      model: runner,
+      timeout: Application.get_env(:jido_service, :runner_timeout_ms, 300_000)
+    ]
+
+    opts = if switching?, do: Keyword.put(opts, :system_prompt, transcript(session)), else: opts
+
+    with {:ok, session} <-
+           Jido.AI.Thread.Projection.append(session, ReqLLM.Context.user(task), refs(conversation)),
+         {:ok, turn} <- JidoService.HarnessSession.turn(conversation, provider, task, opts),
+         {:ok, session} <-
+           Jido.AI.Thread.Projection.append(
+             session,
+             ReqLLM.Context.assistant(turn.text || ""),
+             refs(conversation, turn)
+           ) do
+      {:ok, turn, observe_events(session, turn.events, refs(conversation, turn))}
+    end
+  end
+
+  # Tool calls, results and usage stay in the Thread but outside prompts:
+  # the projection feeds only :ai_message entries to the model.
+  defp observe_events(session, events, refs) do
+    kept = [:tool_call, :tool_result, :usage, :file_change, :plan_updated]
+
+    Enum.reduce(events, session, fn event, acc ->
+      if event.type in kept do
+        Jido.AI.Thread.Projection.observe(
+          acc,
+          :harness_event,
+          %{
+            "type" => Atom.to_string(event.type),
+            "sequence" => event.sequence,
+            "payload" => event.payload
+          },
+          refs
+        )
+      else
+        acc
+      end
+    end)
+  end
+
+  defp refs(conversation, turn \ nil) do
+    base = %{"conversation" => conversation, "channel" => "harness_session"}
+
+    case turn do
+      nil ->
+        base
+
+      turn ->
+        Map.merge(base, %{
+          "turn_id" => turn.turn_id,
+          "provider_session_id" => turn.provider_session_id,
+          "usage" => turn.usage,
+          "tool_calls" => count_events(turn.events, :tool_call)
+        })
+    end
+  end
+
+  defp transcript(session) do
+    case Jido.AI.Thread.Projection.messages(session) do
+      {:ok, messages} ->
+        Enum.map_join(messages, "\n", fn message ->
+          role = Map.get(message, :role) || Map.get(message, "role")
+          content = Map.get(message, :content) || Map.get(message, "content")
+          "#{role}: #{content_text(content)}"
+        end)
+
+      _ ->
+        ""
+    end
+  end
+
+  defp content_text(text) when is_binary(text), do: text
+
+  defp content_text(parts) when is_list(parts) do
+    Enum.map_join(parts, "", fn
+      %{text: text} -> text
+      %{"text" => text} -> text
+      _ -> ""
+    end)
+  end
+
+  defp content_text(_), do: ""
+
+  defp count_events(events, type), do: Enum.count(events, &(&1.type == type))
+
+  defp put_session(agent, session), do: %{agent | state: Map.put(agent.state, :session, session)}
 
   defp entry_count(%{state: %{session: %{thread: %{entries: entries}}}}) when is_list(entries),
     do: length(entries)
